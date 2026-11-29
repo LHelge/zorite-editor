@@ -17,7 +17,7 @@ use gpui::{
     px,
 };
 
-use crate::{Diagnostic, DiagnosticStyle};
+use crate::{Diagnostic, DiagnosticStyle, LinkHoverStyle};
 
 /// Colors + monospace font for inline markdown styling, supplied by the host so
 /// the editor stays theme-agnostic. Install via
@@ -148,7 +148,8 @@ struct Span {
 
 /// Build the editor's text runs: the base style, plus inline-markdown styling
 /// when `md` is `Some`, plus `diag` (by default a red wavy underline) on each
-/// diagnostic span.
+/// diagnostic span, plus `hover`'s style over the hovered link's byte range
+/// (it wins over both).
 ///
 /// With `md = None` and no diagnostics this is a single plain run, so it
 /// subsumes the former diagnostics-only builder.
@@ -158,6 +159,7 @@ pub(crate) fn styled_runs(
     base_color: Hsla,
     diagnostics: &[Diagnostic],
     diag: &DiagnosticStyle,
+    hover: Option<(Range<usize>, &LinkHoverStyle)>,
     md: Option<&SyntaxStyle>,
 ) -> Vec<TextRun> {
     let spans = md.map(|s| scan(text, s)).unwrap_or_default();
@@ -173,6 +175,10 @@ pub(crate) fn styled_runs(
             bounds.push(d.range.start);
             bounds.push(d.range.end);
         }
+    }
+    if let Some((r, _)) = &hover {
+        bounds.push(r.start);
+        bounds.push(r.end);
     }
     bounds.retain(|&b| b <= text.len());
     bounds.sort_unstable();
@@ -192,6 +198,10 @@ pub(crate) fn styled_runs(
         let underline = diagnostics
             .iter()
             .any(|d| d.range.start <= a && a < d.range.end && d.range.end <= text.len());
+        let hovered = hover
+            .as_ref()
+            .filter(|(r, _)| r.start <= a && a < r.end)
+            .map(|(_, h)| *h);
 
         let mut font = match style {
             Some(s) if s.mono => md.map_or_else(|| base_font.clone(), |m| m.mono.clone()),
@@ -208,19 +218,22 @@ pub(crate) fn styled_runs(
         runs.push(TextRun {
             len: b - a,
             font,
-            color: underline
-                .then_some(diag.color)
-                .flatten()
+            color: hovered
+                .and_then(|h| h.color)
+                .or(underline.then_some(diag.color).flatten())
                 .or_else(|| style.and_then(|s| s.color))
                 .unwrap_or(base_color),
             background_color: style.and_then(|s| s.bg),
-            underline: underline.then_some(diag.underline).flatten().or_else(|| {
-                style.filter(|s| s.underline).map(|_| UnderlineStyle {
-                    thickness: px(1.0),
-                    color: None,
-                    wavy: false,
-                })
-            }),
+            underline: hovered
+                .and_then(|h| h.underline)
+                .or(underline.then_some(diag.underline).flatten())
+                .or_else(|| {
+                    style.filter(|s| s.underline).map(|_| UnderlineStyle {
+                        thickness: px(1.0),
+                        color: None,
+                        wavy: false,
+                    })
+                }),
             strikethrough: style.filter(|s| s.strike).map(|_| StrikethroughStyle {
                 thickness: px(1.5),
                 color: None,
@@ -239,6 +252,7 @@ fn run_for(
     base_color: Hsla,
     md: Option<&SyntaxStyle>,
     diag: Option<&DiagnosticStyle>,
+    hover: Option<&LinkHoverStyle>,
 ) -> TextRun {
     let mut font = match style {
         Some(s) if s.mono => md.map_or_else(|| base_font.clone(), |m| m.mono.clone()),
@@ -255,18 +269,22 @@ fn run_for(
     TextRun {
         len,
         font,
-        color: diag
-            .and_then(|d| d.color)
+        color: hover
+            .and_then(|h| h.color)
+            .or(diag.and_then(|d| d.color))
             .or_else(|| style.and_then(|s| s.color))
             .unwrap_or(base_color),
         background_color: style.and_then(|s| s.bg),
-        underline: diag.and_then(|d| d.underline).or_else(|| {
-            style.filter(|s| s.underline).map(|_| UnderlineStyle {
-                thickness: px(1.0),
-                color: None,
-                wavy: false,
-            })
-        }),
+        underline: hover
+            .and_then(|h| h.underline)
+            .or(diag.and_then(|d| d.underline))
+            .or_else(|| {
+                style.filter(|s| s.underline).map(|_| UnderlineStyle {
+                    thickness: px(1.0),
+                    color: None,
+                    wavy: false,
+                })
+            }),
         strikethrough: style.filter(|s| s.strike).map(|_| StrikethroughStyle {
             thickness: px(1.5),
             color: None,
@@ -311,6 +329,8 @@ pub(crate) fn hidden_runs(
     base_color: Hsla,
     diagnostics: &[Diagnostic],
     diag: &DiagnosticStyle,
+    // The hovered link's line-local byte range and its style, if any.
+    hover: Option<(Range<usize>, &LinkHoverStyle)>,
     caret_col: Option<usize>,
     reveal_prefix: usize,
     // Bytes whose marker spans stay hidden even inside the caret's construct
@@ -378,17 +398,24 @@ pub(crate) fn hidden_runs(
                 base_color,
                 Some(md),
                 None,
+                None,
             ));
             continue;
         }
         display.push_str(&line[src.clone()]);
         map.extend(src.clone());
-        // Split the segment at any diagnostic edges falling inside it, so the
-        // covered pieces get the diagnostic style (W6 lines kept their markers
-        // hidden but were dropping these underlines).
+        // Split the segment at any diagnostic or hovered-link edges falling
+        // inside it, so the covered pieces get those styles (W6 lines kept
+        // their markers hidden but were dropping these underlines).
         let mut edges = vec![src.start, src.end];
-        for d in diagnostics.iter().filter(|d| d.range.start < d.range.end) {
-            for e in [d.range.start, d.range.end] {
+        let hover_range = hover.as_ref().map(|(r, _)| r.clone());
+        for r in diagnostics
+            .iter()
+            .map(|d| d.range.clone())
+            .chain(hover_range.clone())
+            .filter(|r| r.start < r.end)
+        {
+            for e in [r.start, r.end] {
                 if e > src.start && e < src.end {
                     edges.push(e);
                 }
@@ -401,6 +428,10 @@ pub(crate) fn hidden_runs(
             let under = diagnostics
                 .iter()
                 .any(|d| d.range.start <= a && a < d.range.end);
+            let hovered = hover
+                .as_ref()
+                .filter(|(r, _)| r.start <= a && a < r.end)
+                .map(|(_, h)| *h);
             runs.push(run_for(
                 b - a,
                 *style,
@@ -408,6 +439,7 @@ pub(crate) fn hidden_runs(
                 base_color,
                 Some(md),
                 under.then_some(diag),
+                hovered,
             ));
         }
     }
@@ -2322,6 +2354,7 @@ mod tests {
             &[],
             &DiagnosticStyle::default(),
             None,
+            None,
             0,
             2,
             true,
@@ -2334,6 +2367,7 @@ mod tests {
             c,
             &[],
             &DiagnosticStyle::default(),
+            None,
             None,
             0,
             2,
@@ -2348,6 +2382,7 @@ mod tests {
             c,
             &[],
             &DiagnosticStyle::default(),
+            None,
             None,
             0,
             2,
@@ -2850,6 +2885,7 @@ mod tests {
             &[],
             &DiagnosticStyle::default(),
             None,
+            None,
             0,
             0,
             false,
@@ -2929,6 +2965,7 @@ mod tests {
             &[],
             &DiagnosticStyle::default(),
             None,
+            None,
             0,
             0,
             false,
@@ -2947,6 +2984,7 @@ mod tests {
             &[],
             &DiagnosticStyle::default(),
             None,
+            None,
             0,
             0,
             false,
@@ -2963,6 +3001,7 @@ mod tests {
             c,
             &[],
             &DiagnosticStyle::default(),
+            None,
             None,
             0,
             0,
@@ -2990,6 +3029,7 @@ mod tests {
             &[],
             &DiagnosticStyle::default(),
             None,
+            None,
             0,
             0,
             false,
@@ -3004,6 +3044,7 @@ mod tests {
             c,
             &[],
             &DiagnosticStyle::default(),
+            None,
             None,
             0,
             0,
@@ -3033,6 +3074,7 @@ mod tests {
             &[Diagnostic { range: 0..11 }],
             &diag,
             None,
+            None,
             0,
             0,
             false,
@@ -3050,6 +3092,7 @@ mod tests {
             c,
             &[Diagnostic { range: 4..15 }],
             &diag,
+            None,
             Some(&st),
         );
         let mut at = 0;
@@ -3057,6 +3100,62 @@ mod tests {
             let in_diag = at >= 4;
             assert_eq!(r.color == muted, in_diag, "run at {at}");
             assert!(r.underline.is_none());
+            at += r.len;
+        }
+    }
+
+    #[test]
+    fn link_hover_style_wins_inside_the_hovered_link_only() {
+        let font = gpui::font("Helvetica");
+        let c = hsla(0., 0., 0., 1.);
+        let st = test_style();
+        let hot = hsla(0.5, 0.5, 0.5, 1.);
+        let hover = LinkHoverStyle {
+            color: Some(hot),
+            underline: None,
+        };
+        let muted = hsla(0., 0., 0.5, 0.4);
+        let diag = DiagnosticStyle {
+            color: Some(muted),
+            underline: None,
+        };
+
+        // Two links, the second hovered (source 12..19) and also a
+        // diagnostic: the hover color wins there, the first link keeps the
+        // link color.
+        let line = "[[one]] and [[two]]";
+        let (disp, runs, _) = hidden_runs(
+            line,
+            &font,
+            c,
+            &[Diagnostic { range: 12..19 }],
+            &diag,
+            Some((12..19, &hover)),
+            None,
+            0,
+            0,
+            false,
+            &st,
+        );
+        assert_eq!(disp, "one and two");
+        let colors: Vec<_> = runs.iter().map(|r| (r.len, r.color)).collect();
+        assert_eq!(colors.first(), Some(&(3, st.link)), "{colors:?}");
+        assert_eq!(colors.last(), Some(&(3, hot)), "{colors:?}");
+        assert!(runs.iter().all(|r| r.color != muted));
+
+        // The same on a line shown as source.
+        let runs = styled_runs(
+            line,
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            Some((12..19, &hover)),
+            Some(&st),
+        );
+        let mut at = 0;
+        for r in &runs {
+            assert_eq!(r.color == hot, (12..19).contains(&at), "run at {at}");
             at += r.len;
         }
     }
@@ -3076,6 +3175,7 @@ mod tests {
             &[Diagnostic { range: 2..6 }],
             &DiagnosticStyle::default(),
             None,
+            None,
             0,
             0,
             false,
@@ -3092,6 +3192,7 @@ mod tests {
             c,
             &[Diagnostic { range: 6..10 }],
             &DiagnosticStyle::default(),
+            None,
             None,
             0,
             0,
@@ -3122,6 +3223,7 @@ mod tests {
             c,
             &[],
             &DiagnosticStyle::default(),
+            None,
             Some(4),
             0,
             0,
@@ -3136,6 +3238,7 @@ mod tests {
             c,
             &[],
             &DiagnosticStyle::default(),
+            None,
             Some(0),
             0,
             0,
@@ -3150,6 +3253,7 @@ mod tests {
             c,
             &[],
             &DiagnosticStyle::default(),
+            None,
             None,
             0,
             0,
@@ -3166,6 +3270,7 @@ mod tests {
             c,
             &[],
             &DiagnosticStyle::default(),
+            None,
             Some(3),
             0,
             0,
@@ -3179,6 +3284,7 @@ mod tests {
             c,
             &[],
             &DiagnosticStyle::default(),
+            None,
             Some(0),
             0,
             0,
@@ -3217,6 +3323,7 @@ mod tests {
             &[],
             &DiagnosticStyle::default(),
             None,
+            None,
             0,
             0,
             false,
@@ -3233,6 +3340,7 @@ mod tests {
             c,
             &[],
             &DiagnosticStyle::default(),
+            None,
             Some(3),
             2,
             0,
@@ -3307,6 +3415,7 @@ mod tests {
             &[],
             &DiagnosticStyle::default(),
             None,
+            None,
             0,
             0,
             false,
@@ -3321,6 +3430,7 @@ mod tests {
             &[],
             &DiagnosticStyle::default(),
             None,
+            None,
             0,
             0,
             false,
@@ -3334,6 +3444,7 @@ mod tests {
             c,
             &[],
             &DiagnosticStyle::default(),
+            None,
             None,
             0,
             0,
@@ -3374,6 +3485,7 @@ mod tests {
             c,
             &[],
             &DiagnosticStyle::default(),
+            None,
             None,
             0,
             0,
@@ -3424,6 +3536,7 @@ mod tests {
                 c,
                 &[],
                 &DiagnosticStyle::default(),
+                None,
                 caret_inside,
                 0,
                 0,
@@ -3440,6 +3553,7 @@ mod tests {
             c,
             &[],
             &DiagnosticStyle::default(),
+            None,
             Some(4),
             0,
             0,
@@ -3506,6 +3620,7 @@ mod tests {
             &[],
             &DiagnosticStyle::default(),
             None,
+            None,
             0,
             0,
             false,
@@ -3534,6 +3649,7 @@ mod tests {
             c,
             &[],
             &DiagnosticStyle::default(),
+            None,
             None,
             0,
             0,

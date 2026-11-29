@@ -65,8 +65,13 @@ pub(crate) struct PrepaintState {
     /// Pointer-cursor hitboxes over inline links (`[[wiki]]` / `#tag` /
     /// `[text](url)`), so hovering a clickable link shows a hand.
     link_grips: Vec<Hitbox>,
-    /// The links' boxes + targets, committed to the editor for hover → `HoverLink`.
-    link_rects: Vec<(Bounds<Pixels>, zorite_markdown::syntax::LinkHit)>,
+    /// The links' boxes + targets + source byte ranges, committed to the
+    /// editor for hover → `HoverLink` and the hover style.
+    link_rects: Vec<(
+        Bounds<Pixels>,
+        zorite_markdown::syntax::LinkHit,
+        Range<usize>,
+    )>,
     /// Pointer-cursor hitboxes over clickable property-panel pills, so hovering
     /// a pill shows a hand (like `link_grips`).
     prop_pill_grips: Vec<Hitbox>,
@@ -181,6 +186,7 @@ impl Element for EditorElement {
                     font_size,
                     &editor.diagnostics,
                     &editor.diagnostic_style,
+                    editor.link_hover(),
                     editor.markdown_style.as_ref(),
                     wrap_width,
                     caret_row,
@@ -408,6 +414,7 @@ impl Element for EditorElement {
                 font_size,
                 &editor.diagnostics,
                 &editor.diagnostic_style,
+                editor.link_hover(),
                 editor.markdown_style.as_ref(),
                 wrap_width,
                 caret_row,
@@ -761,7 +768,11 @@ impl Element for EditorElement {
         // a 3+-row link are skipped). Widget/code/table rows carry no inline
         // links (images and chips have their own machinery).
         let mut link_grips = Vec::new();
-        let mut link_rects: Vec<(Bounds<Pixels>, zorite_markdown::syntax::LinkHit)> = Vec::new();
+        let mut link_rects: Vec<(
+            Bounds<Pixels>,
+            zorite_markdown::syntax::LinkHit,
+            Range<usize>,
+        )> = Vec::new();
         let mut inline_image_grips = Vec::new();
         if editor.markdown_style.is_some() && !editor.content.is_empty() {
             let starts = editor.line_starts();
@@ -810,6 +821,7 @@ impl Element for EditorElement {
                     }
                     let origin = point(bounds.origin.x + inset, bounds.origin.y + line_tops[i]);
                     let hit_ref = hit;
+                    let source = start + range.start..start + range.end;
                     if p1.y == p2.y {
                         // An RTL link ends to the LEFT of where it starts, so
                         // the box spans min→max x rather than p1→p2.
@@ -819,7 +831,7 @@ impl Element for EditorElement {
                         );
                         link_grips.push(window.insert_hitbox(hit, HitboxBehavior::Normal));
                         if let Some(h) = hit_target(&hit_ref) {
-                            link_rects.push((hit, h));
+                            link_rects.push((hit, h, source));
                         }
                     } else {
                         // Wrapped: head runs to the row's end, tail from its row's start.
@@ -831,8 +843,8 @@ impl Element for EditorElement {
                         link_grips.push(window.insert_hitbox(head, HitboxBehavior::Normal));
                         link_grips.push(window.insert_hitbox(tail, HitboxBehavior::Normal));
                         if let Some(h) = hit_target(&hit_ref) {
-                            link_rects.push((head, h.clone()));
-                            link_rects.push((tail, h));
+                            link_rects.push((head, h.clone(), source.clone()));
+                            link_rects.push((tail, h, source));
                         }
                     }
                 }
@@ -2752,6 +2764,8 @@ fn shape_document(
     base_font_size: Pixels,
     diagnostics: &[Diagnostic],
     diagnostic_style: &DiagnosticStyle,
+    // The hovered link's source byte range and style (`EditorState::link_hover`).
+    link_hover: Option<(&Range<usize>, &LinkHoverStyle)>,
     md: Option<&SyntaxStyle>,
     wrap_width: Option<Pixels>,
     caret_row: Option<usize>,
@@ -3375,6 +3389,12 @@ fn shape_document(
                 })
             })
             .collect();
+        // The hovered link's part on this line, line-local.
+        let line_hover = link_hover.and_then(|(r, st)| {
+            let s = r.start.max(line_start);
+            let e = r.end.min(line_end);
+            (s < e).then(|| ((s - line_start)..(e - line_start), st))
+        });
         // Gutter decoration (blockquote / list): a non-code/widget/table line with
         // a `>` or list marker. The decoration (border / bullet, marker hidden,
         // body inset) shows only while the caret is OFF the line; on the line it
@@ -3653,6 +3673,11 @@ fn shape_document(
                             d.range.start.hash(&mut h);
                             d.range.end.hash(&mut h);
                         }
+                        if let Some((r, st)) = &line_hover {
+                            r.start.hash(&mut h);
+                            r.end.hash(&mut h);
+                            hash_link_hover(st, &mut h);
+                        }
                         run_epoch.hash(&mut h);
                         let k = h.finish();
                         if let Some(slot) = caches.row_keys.borrow_mut().1.get_mut(idx) {
@@ -3736,6 +3761,7 @@ fn shape_document(
                         line_base,
                         &line_diags,
                         diagnostic_style,
+                        line_hover.clone(),
                         caret_col,
                         reveal_prefix,
                         hide_prefix,
@@ -3842,6 +3868,7 @@ fn shape_document(
                     line_base,
                     &line_diags,
                     diagnostic_style,
+                    line_hover.clone(),
                     md,
                 )),
                 None,
@@ -4414,4 +4441,28 @@ fn hit_target(
     hit: &Option<zorite_markdown::syntax::LinkHit>,
 ) -> Option<zorite_markdown::syntax::LinkHit> {
     hit.clone()
+}
+
+/// Feed a hover style into a run-cache key (its colors and underline).
+fn hash_link_hover(st: &LinkHoverStyle, h: &mut std::collections::hash_map::DefaultHasher) {
+    use std::hash::Hash;
+    let hash_hsla = |c: Hsla, h: &mut std::collections::hash_map::DefaultHasher| {
+        c.h.to_bits().hash(h);
+        c.s.to_bits().hash(h);
+        c.l.to_bits().hash(h);
+        c.a.to_bits().hash(h);
+    };
+    st.color.is_some().hash(h);
+    if let Some(c) = st.color {
+        hash_hsla(c, h);
+    }
+    st.underline.is_some().hash(h);
+    if let Some(u) = st.underline {
+        u.color.is_some().hash(h);
+        if let Some(c) = u.color {
+            hash_hsla(c, h);
+        }
+        f32::from(u.thickness).to_bits().hash(h);
+        u.wavy.hash(h);
+    }
 }

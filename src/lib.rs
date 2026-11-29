@@ -326,6 +326,19 @@ pub struct DiagnosticStyle {
     pub underline: Option<gpui::UnderlineStyle>,
 }
 
+/// How the inline link under the pointer is drawn. Install with
+/// [`EditorState::set_link_hover_style`]; the default changes nothing. The
+/// host learns which link is hovered from [`EditorEvent::HoverLink`], before
+/// the next draw, so it can set a style per link (e.g. for a link to a
+/// missing page).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LinkHoverStyle {
+    /// Text color of the hovered link. `None` keeps its own color.
+    pub color: Option<Hsla>,
+    /// Underline of the hovered link. `None` keeps its own underline.
+    pub underline: Option<gpui::UnderlineStyle>,
+}
+
 impl Default for DiagnosticStyle {
     fn default() -> Self {
         Self {
@@ -1063,9 +1076,19 @@ pub struct EditorState {
     prop_pill_rects: Vec<(Bounds<Pixels>, zorite_markdown::syntax::LinkHit)>,
     /// Inline links' painted boxes + targets from the last paint (the same
     /// geometry as the hand-cursor hitboxes), for hover → `HoverLink`.
-    link_rects: Vec<(Bounds<Pixels>, zorite_markdown::syntax::LinkHit)>,
+    /// The third field is the link's source byte range, for the hover style.
+    link_rects: Vec<(
+        Bounds<Pixels>,
+        zorite_markdown::syntax::LinkHit,
+        Range<usize>,
+    )>,
     /// The link under the pointer, if any — `HoverLink` fires on change.
     hovered_link: Option<(zorite_markdown::syntax::LinkHit, Bounds<Pixels>)>,
+    /// The hovered inline link's source byte range (a property pill has
+    /// none), drawn with `link_hover_style`.
+    hovered_link_range: Option<Range<usize>>,
+    /// How the hovered link is drawn; see [`Self::set_link_hover_style`].
+    link_hover_style: LinkHoverStyle,
     /// Painted bounds of each property-panel row (from the last paint), so
     /// `on_mouse_move` repaints when the hovered row changes (the panel's hover
     /// border reads the live pointer during paint).
@@ -1207,6 +1230,8 @@ impl EditorState {
             prop_pill_rects: Vec::new(),
             link_rects: Vec::new(),
             hovered_link: None,
+            hovered_link_range: None,
+            link_hover_style: LinkHoverStyle::default(),
             prop_row_rects: Vec::new(),
             prop_hover_row: None,
             folded_headings: std::collections::HashSet::new(),
@@ -1302,6 +1327,33 @@ impl EditorState {
             self.diagnostic_style = style;
             cx.notify();
         }
+    }
+
+    /// Set how the inline link under the pointer is drawn (default: as when
+    /// not hovered). A host may set it per link on [`EditorEvent::HoverLink`].
+    pub fn set_link_hover_style(&mut self, style: LinkHoverStyle, cx: &mut Context<Self>) {
+        if self.link_hover_style != style {
+            self.link_hover_style = style;
+            if self.hovered_link_range.is_some() {
+                self.restyle_hovered_link(cx);
+            }
+        }
+    }
+
+    /// The hover style to draw, with the hovered link's range: `None` while
+    /// no link is hovered or the style changes nothing.
+    pub(crate) fn link_hover(&self) -> Option<(&Range<usize>, &LinkHoverStyle)> {
+        self.hovered_link_range
+            .as_ref()
+            .filter(|_| self.link_hover_style != LinkHoverStyle::default())
+            .map(|r| (r, &self.link_hover_style))
+    }
+
+    /// Redraw after the hovered link or its style changed: the per-row run
+    /// keys include the hover, so the memo is dropped like for diagnostics.
+    fn restyle_hovered_link(&mut self, cx: &mut Context<Self>) {
+        *self.shape_caches.row_keys.borrow_mut() = (None, Vec::new());
+        cx.notify();
     }
 
     /// Turn on WYSIWYG (live-preview) markdown styling with the given
@@ -3905,15 +3957,25 @@ impl EditorState {
         }
         // Link under the pointer → `HoverLink` on change (a host shows a preview
         // card there). Painted boxes from the last frame, like the hand cursor.
-        let over_link = self
+        let over = self
             .link_rects
             .iter()
-            .chain(self.prop_pill_rects.iter())
-            .find(|(b, _)| b.contains(&event.position))
-            .map(|(b, hit)| (hit.clone(), *b));
+            .map(|(b, hit, range)| (b, hit, Some(range)))
+            .chain(self.prop_pill_rects.iter().map(|(b, hit)| (b, hit, None)))
+            .find(|(b, ..)| b.contains(&event.position))
+            .map(|(b, hit, range)| ((hit.clone(), *b), range.cloned()));
+        let (over_link, over_range) = over.unzip();
+        let over_range = over_range.flatten();
         if over_link != self.hovered_link {
             self.hovered_link = over_link.clone();
             cx.emit(EditorEvent::HoverLink(over_link));
+        }
+        if over_range != self.hovered_link_range {
+            let drawn = self.link_hover().is_some();
+            self.hovered_link_range = over_range;
+            if drawn || self.link_hover().is_some() {
+                self.restyle_hovered_link(cx);
+            }
         }
         // While dragging an image's grip, track the pointer: the new width is the
         // grab width plus the horizontal travel, floored at `IMG_MIN_W` and capped
