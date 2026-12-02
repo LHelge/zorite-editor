@@ -180,6 +180,7 @@ impl Element for EditorElement {
                     text_style.color,
                     font_size,
                     &editor.diagnostics,
+                    &editor.diagnostic_style,
                     editor.markdown_style.as_ref(),
                     wrap_width,
                     caret_row,
@@ -406,6 +407,7 @@ impl Element for EditorElement {
                 text_color,
                 font_size,
                 &editor.diagnostics,
+                &editor.diagnostic_style,
                 editor.markdown_style.as_ref(),
                 wrap_width,
                 caret_row,
@@ -2749,6 +2751,7 @@ fn shape_document(
     base_color: Hsla,
     base_font_size: Pixels,
     diagnostics: &[Diagnostic],
+    diagnostic_style: &DiagnosticStyle,
     md: Option<&SyntaxStyle>,
     wrap_width: Option<Pixels>,
     caret_row: Option<usize>,
@@ -2945,7 +2948,7 @@ fn shape_document(
     // Table regions (W4c); content-fit column widths shared by each region's rows.
     let regions: &[markdown_syntax::TableRegion] = if md.is_some() { &scan.tables } else { &[] };
     // Shared component of the per-line run-cache key (see `CachedLineRuns`).
-    let run_epoch = line_run_epoch(base_font, md);
+    let run_epoch = line_run_epoch(base_font, md, diagnostic_style);
     // Per-row content-key memo, valid for this (scan generation, epoch).
     let row_keys_epoch = {
         use std::hash::{Hash, Hasher};
@@ -3732,6 +3735,7 @@ fn shape_document(
                         base_font,
                         line_base,
                         &line_diags,
+                        diagnostic_style,
                         caret_col,
                         reveal_prefix,
                         hide_prefix,
@@ -3837,6 +3841,7 @@ fn shape_document(
                     base_font,
                     line_base,
                     &line_diags,
+                    diagnostic_style,
                     md,
                 )),
                 None,

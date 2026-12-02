@@ -314,6 +314,31 @@ pub struct Diagnostic {
     pub range: Range<usize>,
 }
 
+/// How [`Diagnostic`] spans are drawn. Install with
+/// [`EditorState::set_diagnostic_style`]; the default is the spell-check
+/// look, a red wavy underline over the text's own color.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DiagnosticStyle {
+    /// Text color of a diagnostic span. `None` keeps the text's own color.
+    pub color: Option<Hsla>,
+    /// Underline of a diagnostic span. `None` keeps the text's own underline
+    /// (e.g. a link's), if it has one.
+    pub underline: Option<gpui::UnderlineStyle>,
+}
+
+impl Default for DiagnosticStyle {
+    fn default() -> Self {
+        Self {
+            color: None,
+            underline: Some(gpui::UnderlineStyle {
+                color: Some(hsla(0., 0.8, 0.55, 1.)),
+                thickness: px(1.5),
+                wavy: true,
+            }),
+        }
+    }
+}
+
 /// An open right-click suggestions menu for a diagnostic.
 #[derive(Clone)]
 struct DiagMenu {
@@ -876,6 +901,8 @@ pub struct EditorState {
     /// Spans to underline (misspellings, etc.), set by the host via
     /// [`Self::set_diagnostics`].
     diagnostics: Vec<Diagnostic>,
+    /// How diagnostics are drawn; see [`Self::set_diagnostic_style`].
+    diagnostic_style: DiagnosticStyle,
     /// Inline-markdown styling palette; `Some` = the WYSIWYG (live-preview)
     /// view (W1), `None` = the raw view (plain text). Set by the host via
     /// [`Self::set_markdown_style`].
@@ -1126,6 +1153,7 @@ impl EditorState {
             tab_indent: 4,
             goal_x: None,
             diagnostics: Vec::new(),
+            diagnostic_style: DiagnosticStyle::default(),
             markdown_style: None,
             labels: Labels::default(),
             menu: None,
@@ -1264,6 +1292,16 @@ impl EditorState {
         // the memo so the next shape re-keys affected lines.
         *self.shape_caches.row_keys.borrow_mut() = (None, Vec::new());
         cx.notify();
+    }
+
+    /// Set how diagnostics are drawn (default: a red wavy underline). A host
+    /// that flags something other than misspellings, e.g. links to missing
+    /// pages, can mute their text instead of squiggling it.
+    pub fn set_diagnostic_style(&mut self, style: DiagnosticStyle, cx: &mut Context<Self>) {
+        if self.diagnostic_style != style {
+            self.diagnostic_style = style;
+            cx.notify();
+        }
     }
 
     /// Turn on WYSIWYG (live-preview) markdown styling with the given
@@ -7172,7 +7210,7 @@ struct ShapeCaches {
 
 /// A hash of the inputs shared by every line's run build (font + palette) —
 /// part of the per-line cache key, so a theme or font change misses cleanly.
-fn line_run_epoch(font: &Font, st: Option<&SyntaxStyle>) -> u64 {
+fn line_run_epoch(font: &Font, st: Option<&SyntaxStyle>, diag: &DiagnosticStyle) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     font.family.hash(&mut h);
@@ -7191,6 +7229,19 @@ fn line_run_epoch(font: &Font, st: Option<&SyntaxStyle>) -> u64 {
         }
         st.mono.family.hash(&mut h);
         st.block_label_gen.hash(&mut h);
+    }
+    diag.color.is_some().hash(&mut h);
+    if let Some(c) = diag.color {
+        hash_hsla(c, &mut h);
+    }
+    diag.underline.is_some().hash(&mut h);
+    if let Some(u) = diag.underline {
+        u.color.is_some().hash(&mut h);
+        if let Some(c) = u.color {
+            hash_hsla(c, &mut h);
+        }
+        f32::from(u.thickness).to_bits().hash(&mut h);
+        u.wavy.hash(&mut h);
     }
     h.finish()
 }

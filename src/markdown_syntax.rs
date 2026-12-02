@@ -14,10 +14,10 @@ use std::ops::Range;
 
 use gpui::{
     Font, FontStyle, FontWeight, Hsla, SharedString, StrikethroughStyle, TextRun, UnderlineStyle,
-    hsla, px,
+    px,
 };
 
-use crate::Diagnostic;
+use crate::{Diagnostic, DiagnosticStyle};
 
 /// Colors + monospace font for inline markdown styling, supplied by the host so
 /// the editor stays theme-agnostic. Install via
@@ -147,7 +147,8 @@ struct Span {
 }
 
 /// Build the editor's text runs: the base style, plus inline-markdown styling
-/// when `md` is `Some`, plus a red wavy underline on each diagnostic span.
+/// when `md` is `Some`, plus `diag` (by default a red wavy underline) on each
+/// diagnostic span.
 ///
 /// With `md = None` and no diagnostics this is a single plain run, so it
 /// subsumes the former diagnostics-only builder.
@@ -156,14 +157,10 @@ pub(crate) fn styled_runs(
     base_font: &Font,
     base_color: Hsla,
     diagnostics: &[Diagnostic],
+    diag: &DiagnosticStyle,
     md: Option<&SyntaxStyle>,
 ) -> Vec<TextRun> {
     let spans = md.map(|s| scan(text, s)).unwrap_or_default();
-    let squiggle = UnderlineStyle {
-        color: Some(hsla(0., 0.8, 0.55, 1.)),
-        thickness: px(1.5),
-        wavy: true,
-    };
 
     // Every point where styling can change: span + diagnostic edges (clamped).
     let mut bounds: Vec<usize> = vec![0, text.len()];
@@ -211,17 +208,19 @@ pub(crate) fn styled_runs(
         runs.push(TextRun {
             len: b - a,
             font,
-            color: style.and_then(|s| s.color).unwrap_or(base_color),
+            color: underline
+                .then_some(diag.color)
+                .flatten()
+                .or_else(|| style.and_then(|s| s.color))
+                .unwrap_or(base_color),
             background_color: style.and_then(|s| s.bg),
-            underline: if underline {
-                Some(squiggle)
-            } else {
+            underline: underline.then_some(diag.underline).flatten().or_else(|| {
                 style.filter(|s| s.underline).map(|_| UnderlineStyle {
                     thickness: px(1.0),
                     color: None,
                     wavy: false,
                 })
-            },
+            }),
             strikethrough: style.filter(|s| s.strike).map(|_| StrikethroughStyle {
                 thickness: px(1.5),
                 color: None,
@@ -239,7 +238,7 @@ fn run_for(
     base_font: &Font,
     base_color: Hsla,
     md: Option<&SyntaxStyle>,
-    underline: Option<UnderlineStyle>,
+    diag: Option<&DiagnosticStyle>,
 ) -> TextRun {
     let mut font = match style {
         Some(s) if s.mono => md.map_or_else(|| base_font.clone(), |m| m.mono.clone()),
@@ -256,9 +255,12 @@ fn run_for(
     TextRun {
         len,
         font,
-        color: style.and_then(|s| s.color).unwrap_or(base_color),
+        color: diag
+            .and_then(|d| d.color)
+            .or_else(|| style.and_then(|s| s.color))
+            .unwrap_or(base_color),
         background_color: style.and_then(|s| s.bg),
-        underline: underline.or_else(|| {
+        underline: diag.and_then(|d| d.underline).or_else(|| {
             style.filter(|s| s.underline).map(|_| UnderlineStyle {
                 thickness: px(1.0),
                 color: None,
@@ -308,6 +310,7 @@ pub(crate) fn hidden_runs(
     base_font: &Font,
     base_color: Hsla,
     diagnostics: &[Diagnostic],
+    diag: &DiagnosticStyle,
     caret_col: Option<usize>,
     reveal_prefix: usize,
     // Bytes whose marker spans stay hidden even inside the caret's construct
@@ -358,11 +361,6 @@ pub(crate) fn hidden_runs(
         segs.push((pos..line.len(), None, None));
     }
 
-    let squiggle = UnderlineStyle {
-        color: Some(hsla(0., 0.8, 0.55, 1.)),
-        thickness: px(1.5),
-        wavy: true,
-    };
     let mut display = String::with_capacity(line.len());
     let mut runs: Vec<TextRun> = Vec::new();
     let mut map: Vec<usize> = Vec::with_capacity(line.len() + 1);
@@ -386,7 +384,7 @@ pub(crate) fn hidden_runs(
         display.push_str(&line[src.clone()]);
         map.extend(src.clone());
         // Split the segment at any diagnostic edges falling inside it, so the
-        // covered pieces get a spell-check squiggle (W6 lines kept their markers
+        // covered pieces get the diagnostic style (W6 lines kept their markers
         // hidden but were dropping these underlines).
         let mut edges = vec![src.start, src.end];
         for d in diagnostics.iter().filter(|d| d.range.start < d.range.end) {
@@ -409,7 +407,7 @@ pub(crate) fn hidden_runs(
                 base_font,
                 base_color,
                 Some(md),
-                under.then_some(squiggle),
+                under.then_some(diag),
             ));
         }
     }
@@ -2283,6 +2281,7 @@ use zorite_markdown::syntax::is_tag_char as is_tag;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::hsla;
 
     #[test]
     fn copies_renumber_to_displayed_positions() {
@@ -2316,12 +2315,45 @@ mod tests {
         // painted bullet — and formatting markers stay hidden too now
         // (always_hide wins over the selection reveal; structural markers
         // like links still come back).
-        let (disp, _, _) = hidden_runs("- a **b** c", &font, c, &[], None, 0, 2, true, &st);
+        let (disp, _, _) = hidden_runs(
+            "- a **b** c",
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            None,
+            0,
+            2,
+            true,
+            &st,
+        );
         assert_eq!(disp, "a b c");
-        let (disp, _, _) = hidden_runs("- [t](u) c", &font, c, &[], None, 0, 2, true, &st);
+        let (disp, _, _) = hidden_runs(
+            "- [t](u) c",
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            None,
+            0,
+            2,
+            true,
+            &st,
+        );
         assert_eq!(disp, "[t](u) c");
         // Same line unselected: everything hidden.
-        let (disp, _, _) = hidden_runs("- a **b** c", &font, c, &[], None, 0, 2, false, &st);
+        let (disp, _, _) = hidden_runs(
+            "- a **b** c",
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            None,
+            0,
+            2,
+            false,
+            &st,
+        );
         assert_eq!(disp, "a b c");
     }
 
@@ -2811,7 +2843,18 @@ mod tests {
         let font = gpui::font("Helvetica");
         let c = hsla(0., 0., 0., 1.);
         let st = test_style();
-        let (disp, ..) = hidden_runs("- ### Notes", &font, c, &[], None, 0, 0, false, &st);
+        let (disp, ..) = hidden_runs(
+            "- ### Notes",
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            None,
+            0,
+            0,
+            false,
+            &st,
+        );
         assert_eq!(disp, "Notes");
     }
 
@@ -2879,20 +2922,53 @@ mod tests {
         let st = test_style();
 
         // "**bold**" → "bold"; display 0 maps to source 2, end (4) to 8.
-        let (disp, _, map) = hidden_runs("**bold**", &font, c, &[], None, 0, 0, false, &st);
+        let (disp, _, map) = hidden_runs(
+            "**bold**",
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            None,
+            0,
+            0,
+            false,
+            &st,
+        );
         assert_eq!(disp, "bold");
         assert_eq!(map.len(), disp.len() + 1);
         assert_eq!(map[0], 2);
         assert_eq!(map[4], 8);
 
         // "## Hi" → "Hi"; the `## ` prefix is gone, display 0 maps to source 3.
-        let (disp, _, map) = hidden_runs("## Hi", &font, c, &[], None, 0, 0, false, &st);
+        let (disp, _, map) = hidden_runs(
+            "## Hi",
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            None,
+            0,
+            0,
+            false,
+            &st,
+        );
         assert_eq!(disp, "Hi");
         assert_eq!(map[0], 3);
         assert_eq!(map[2], 5);
 
         // No markers → unchanged, identity map.
-        let (disp, _, map) = hidden_runs("plain text", &font, c, &[], None, 0, 0, false, &st);
+        let (disp, _, map) = hidden_runs(
+            "plain text",
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            None,
+            0,
+            0,
+            false,
+            &st,
+        );
         assert_eq!(disp, "plain text");
         assert_eq!(map, (0..=10).collect::<Vec<_>>());
     }
@@ -2907,7 +2983,18 @@ mod tests {
         let font = gpui::font("Helvetica");
         let c = hsla(0., 0., 0., 1.);
         let st = test_style();
-        let (disp, ..) = hidden_runs("![](images/a.png)", &font, c, &[], None, 0, 0, false, &st);
+        let (disp, ..) = hidden_runs(
+            "![](images/a.png)",
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            None,
+            0,
+            0,
+            false,
+            &st,
+        );
         assert_eq!(disp, "");
 
         // A named alt still shows it, same as a plain link.
@@ -2916,6 +3003,7 @@ mod tests {
             &font,
             c,
             &[],
+            &DiagnosticStyle::default(),
             None,
             0,
             0,
@@ -2923,6 +3011,54 @@ mod tests {
             &st,
         );
         assert_eq!(disp, "alt");
+    }
+
+    #[test]
+    fn diagnostic_style_replaces_the_squiggle() {
+        let font = gpui::font("Helvetica");
+        let c = hsla(0., 0., 0., 1.);
+        let st = test_style();
+        let muted = hsla(0., 0., 0.5, 0.4);
+        let diag = DiagnosticStyle {
+            color: Some(muted),
+            underline: None,
+        };
+
+        // A diagnostic over a wiki-link mutes its text and draws no underline,
+        // in the hidden view and in the full-source view alike.
+        let (disp, runs, _) = hidden_runs(
+            "[[missing]]",
+            &font,
+            c,
+            &[Diagnostic { range: 0..11 }],
+            &diag,
+            None,
+            0,
+            0,
+            false,
+            &st,
+        );
+        assert_eq!(disp, "missing");
+        assert!(
+            runs.iter()
+                .all(|r| r.color == muted && r.underline.is_none())
+        );
+
+        let runs = styled_runs(
+            "see [[missing]]",
+            &font,
+            c,
+            &[Diagnostic { range: 4..15 }],
+            &diag,
+            Some(&st),
+        );
+        let mut at = 0;
+        for r in &runs {
+            let in_diag = at >= 4;
+            assert_eq!(r.color == muted, in_diag, "run at {at}");
+            assert!(r.underline.is_none());
+            at += r.len;
+        }
     }
 
     #[test]
@@ -2938,6 +3074,7 @@ mod tests {
             &font,
             c,
             &[Diagnostic { range: 2..6 }],
+            &DiagnosticStyle::default(),
             None,
             0,
             0,
@@ -2954,6 +3091,7 @@ mod tests {
             &font,
             c,
             &[Diagnostic { range: 6..10 }],
+            &DiagnosticStyle::default(),
             None,
             0,
             0,
@@ -2978,20 +3116,75 @@ mod tests {
         let line = "**bold** *it*";
         // Formatting markers never reveal — not even under the caret
         // (Cditor-style; see `formatting_markers_never_reveal`).
-        let (disp, _, _) = hidden_runs(line, &font, c, &[], Some(4), 0, 0, false, &st);
+        let (disp, _, _) = hidden_runs(
+            line,
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            Some(4),
+            0,
+            0,
+            false,
+            &st,
+        );
         assert_eq!(disp, "bold it");
         // Caret in plain text reveals nothing either.
-        let (disp, _, _) = hidden_runs("a **b**", &font, c, &[], Some(0), 0, 0, false, &st);
+        let (disp, _, _) = hidden_runs(
+            "a **b**",
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            Some(0),
+            0,
+            0,
+            false,
+            &st,
+        );
         assert_eq!(disp, "a b");
         // No caret on the line → fully hidden (W6).
-        let (disp, _, _) = hidden_runs(line, &font, c, &[], None, 0, 0, false, &st);
+        let (disp, _, _) = hidden_runs(
+            line,
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            None,
+            0,
+            0,
+            false,
+            &st,
+        );
         assert_eq!(disp, "bold it");
         // STRUCTURAL constructs keep the per-construct caret reveal: the
         // caret inside a link shows its brackets/URL; outside, hidden.
         let link = "a [t](u) b";
-        let (disp, _, _) = hidden_runs(link, &font, c, &[], Some(3), 0, 0, false, &st);
+        let (disp, _, _) = hidden_runs(
+            link,
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            Some(3),
+            0,
+            0,
+            false,
+            &st,
+        );
         assert_eq!(disp, "a [t](u) b");
-        let (disp, _, _) = hidden_runs(link, &font, c, &[], Some(0), 0, 0, false, &st);
+        let (disp, _, _) = hidden_runs(
+            link,
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            Some(0),
+            0,
+            0,
+            false,
+            &st,
+        );
         assert_eq!(disp, "a t b");
     }
 
@@ -3017,13 +3210,35 @@ mod tests {
         let font = gpui::font("Helvetica");
         let c = hsla(0., 0., 0., 1.);
         let st = test_style();
-        let (disp, _, map) = hidden_runs("> a **b**", &font, c, &[], None, 0, 0, false, &st);
+        let (disp, _, map) = hidden_runs(
+            "> a **b**",
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            None,
+            0,
+            0,
+            false,
+            &st,
+        );
         assert_eq!(disp, "a b"); // "> " + "**" hidden
         assert_eq!(map[0], 2); // display 0 ('a') ← source 2
 
         // With the prefix revealed (caret on the line) the `> ` shows even when
         // the caret isn't in it; inline markers still hide unless under the caret.
-        let (disp, _, _) = hidden_runs("> a **b**", &font, c, &[], Some(3), 2, 0, false, &st);
+        let (disp, _, _) = hidden_runs(
+            "> a **b**",
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            Some(3),
+            2,
+            0,
+            false,
+            &st,
+        );
         assert_eq!(disp, "> a b");
     }
 
@@ -3085,13 +3300,46 @@ mod tests {
         let font = gpui::font("Helvetica");
         let c = hsla(0., 0., 0., 1.);
         let st = test_style();
-        let (disp, _, _) = hidden_runs(r"\*text\*", &font, c, &[], None, 0, 0, false, &st);
+        let (disp, _, _) = hidden_runs(
+            r"\*text\*",
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            None,
+            0,
+            0,
+            false,
+            &st,
+        );
         assert_eq!(disp, "*text*");
         // `\\` shows a single backslash.
-        let (disp, _, _) = hidden_runs(r"a \\ b", &font, c, &[], None, 0, 0, false, &st);
+        let (disp, _, _) = hidden_runs(
+            r"a \\ b",
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            None,
+            0,
+            0,
+            false,
+            &st,
+        );
         assert_eq!(disp, r"a \ b");
         // CommonMark: \**bold** = literal *, italic "bold", literal *.
-        let (disp, _, _) = hidden_runs(r"\**bold**", &font, c, &[], None, 0, 0, false, &st);
+        let (disp, _, _) = hidden_runs(
+            r"\**bold**",
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            None,
+            0,
+            0,
+            false,
+            &st,
+        );
         assert_eq!(disp, "*bold*");
     }
 
@@ -3120,7 +3368,18 @@ mod tests {
         // Display hides every marker, nested included.
         let font = gpui::font("Helvetica");
         let c = hsla(0., 0., 0., 1.);
-        let (disp, _, _) = hidden_runs("**bold *it* bold**", &font, c, &[], None, 0, 0, false, &st);
+        let (disp, _, _) = hidden_runs(
+            "**bold *it* bold**",
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            None,
+            0,
+            0,
+            false,
+            &st,
+        );
         assert_eq!(disp, "bold it bold");
         // Pairing survives nesting: two pairs, outer first.
         let pairs = fmt_marker_pairs("**bold *it* bold**", &st);
@@ -3159,12 +3418,34 @@ mod tests {
             ("<mark>m</mark> x", "m x"),
         ] {
             let caret_inside = Some(3.min(line.len() - 1));
-            let (d, _, _) = hidden_runs(line, &font, c, &[], caret_inside, 0, 0, false, &st);
+            let (d, _, _) = hidden_runs(
+                line,
+                &font,
+                c,
+                &[],
+                &DiagnosticStyle::default(),
+                caret_inside,
+                0,
+                0,
+                false,
+                &st,
+            );
             assert_eq!(d, disp, "{line:?}");
         }
         // Structural constructs keep the caret reveal: a wiki link's brackets
         // show while the caret is inside it.
-        let (d, _, _) = hidden_runs("[[Page]] x", &font, c, &[], Some(4), 0, 0, false, &st);
+        let (d, _, _) = hidden_runs(
+            "[[Page]] x",
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            Some(4),
+            0,
+            0,
+            false,
+            &st,
+        );
         assert_eq!(d, "[[Page]] x");
     }
 
@@ -3218,7 +3499,18 @@ mod tests {
         let font = gpui::font("Helvetica");
         let c = hsla(0., 0., 0., 1.);
         let st = test_style();
-        let (disp, _, map) = hidden_runs("  - hi", &font, c, &[], None, 0, 0, false, &st);
+        let (disp, _, map) = hidden_runs(
+            "  - hi",
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            None,
+            0,
+            0,
+            false,
+            &st,
+        );
         assert_eq!(disp, "hi");
         assert_eq!(map[0], 4); // display 0 ('h') ← source 4
     }
@@ -3236,7 +3528,18 @@ mod tests {
         let font = gpui::font("Helvetica");
         let c = hsla(0., 0., 0., 1.);
         let st = test_style();
-        let (disp, _, map) = hidden_runs("- [x] go", &font, c, &[], None, 0, 0, false, &st);
+        let (disp, _, map) = hidden_runs(
+            "- [x] go",
+            &font,
+            c,
+            &[],
+            &DiagnosticStyle::default(),
+            None,
+            0,
+            0,
+            false,
+            &st,
+        );
         assert_eq!(disp, "go");
         assert_eq!(map[0], 6); // display 0 ('g') ← source 6
     }
