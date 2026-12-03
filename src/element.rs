@@ -3676,7 +3676,7 @@ fn shape_document(
                         if let Some((r, st)) = &line_hover {
                             r.start.hash(&mut h);
                             r.end.hash(&mut h);
-                            hash_link_hover(st, &mut h);
+                            crate::hash_text_style(st.color, st.underline, &mut h);
                         }
                         run_epoch.hash(&mut h);
                         let k = h.finish();
@@ -4441,28 +4441,4 @@ fn hit_target(
     hit: &Option<zorite_markdown::syntax::LinkHit>,
 ) -> Option<zorite_markdown::syntax::LinkHit> {
     hit.clone()
-}
-
-/// Feed a hover style into a run-cache key (its colors and underline).
-fn hash_link_hover(st: &LinkHoverStyle, h: &mut std::collections::hash_map::DefaultHasher) {
-    use std::hash::Hash;
-    let hash_hsla = |c: Hsla, h: &mut std::collections::hash_map::DefaultHasher| {
-        c.h.to_bits().hash(h);
-        c.s.to_bits().hash(h);
-        c.l.to_bits().hash(h);
-        c.a.to_bits().hash(h);
-    };
-    st.color.is_some().hash(h);
-    if let Some(c) = st.color {
-        hash_hsla(c, h);
-    }
-    st.underline.is_some().hash(h);
-    if let Some(u) = st.underline {
-        u.color.is_some().hash(h);
-        if let Some(c) = u.color {
-            hash_hsla(c, h);
-        }
-        f32::from(u.thickness).to_bits().hash(h);
-        u.wavy.hash(h);
-    }
 }

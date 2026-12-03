@@ -1085,8 +1085,10 @@ pub struct EditorState {
     /// The link under the pointer, if any — `HoverLink` fires on change.
     hovered_link: Option<(zorite_markdown::syntax::LinkHit, Bounds<Pixels>)>,
     /// The hovered inline link's source byte range (a property pill has
-    /// none), drawn with `link_hover_style`.
-    hovered_link_range: Option<Range<usize>>,
+    /// none), drawn with `link_hover_style`, with the `content_gen` it was
+    /// hit-tested against: an edit shifts bytes under a resting pointer, so a
+    /// range from an older generation is ignored until the next mouse move.
+    hovered_link_range: Option<(Range<usize>, u64)>,
     /// How the hovered link is drawn; see [`Self::set_link_hover_style`].
     link_hover_style: LinkHoverStyle,
     /// Painted bounds of each property-panel row (from the last paint), so
@@ -1342,11 +1344,14 @@ impl EditorState {
 
     /// The hover style to draw, with the hovered link's range: `None` while
     /// no link is hovered or the style changes nothing.
+    /// A range hit-tested before the last edit is stale (its bytes may have
+    /// shifted, even to mid-character) and is not drawn.
     pub(crate) fn link_hover(&self) -> Option<(&Range<usize>, &LinkHoverStyle)> {
         self.hovered_link_range
             .as_ref()
+            .filter(|(_, generation)| *generation == self.content_gen)
             .filter(|_| self.link_hover_style != LinkHoverStyle::default())
-            .map(|r| (r, &self.link_hover_style))
+            .map(|(r, _)| (r, &self.link_hover_style))
     }
 
     /// Redraw after the hovered link or its style changed: the per-row run
@@ -3965,7 +3970,8 @@ impl EditorState {
             .find(|(b, ..)| b.contains(&event.position))
             .map(|(b, hit, range)| ((hit.clone(), *b), range.cloned()));
         let (over_link, over_range) = over.unzip();
-        let over_range = over_range.flatten();
+        // `link_rects` match `content_gen` here (a stale layout returned above).
+        let over_range = over_range.flatten().map(|r| (r, self.content_gen));
         if over_link != self.hovered_link {
             self.hovered_link = over_link.clone();
             cx.emit(EditorEvent::HoverLink(over_link));
@@ -7292,20 +7298,37 @@ fn line_run_epoch(font: &Font, st: Option<&SyntaxStyle>, diag: &DiagnosticStyle)
         st.mono.family.hash(&mut h);
         st.block_label_gen.hash(&mut h);
     }
-    diag.color.is_some().hash(&mut h);
-    if let Some(c) = diag.color {
-        hash_hsla(c, &mut h);
-    }
-    diag.underline.is_some().hash(&mut h);
-    if let Some(u) = diag.underline {
-        u.color.is_some().hash(&mut h);
-        if let Some(c) = u.color {
-            hash_hsla(c, &mut h);
-        }
-        f32::from(u.thickness).to_bits().hash(&mut h);
-        u.wavy.hash(&mut h);
-    }
+    hash_text_style(diag.color, diag.underline, &mut h);
     h.finish()
+}
+
+/// Feed an optional color + underline override (a diagnostic or link-hover
+/// style) into a run-cache key.
+pub(crate) fn hash_text_style(
+    color: Option<Hsla>,
+    underline: Option<gpui::UnderlineStyle>,
+    h: &mut std::collections::hash_map::DefaultHasher,
+) {
+    use std::hash::Hash;
+    let hash_hsla = |c: Hsla, h: &mut std::collections::hash_map::DefaultHasher| {
+        c.h.to_bits().hash(h);
+        c.s.to_bits().hash(h);
+        c.l.to_bits().hash(h);
+        c.a.to_bits().hash(h);
+    };
+    color.is_some().hash(h);
+    if let Some(c) = color {
+        hash_hsla(c, h);
+    }
+    underline.is_some().hash(h);
+    if let Some(u) = underline {
+        u.color.is_some().hash(h);
+        if let Some(c) = u.color {
+            hash_hsla(c, h);
+        }
+        f32::from(u.thickness).to_bits().hash(h);
+        u.wavy.hash(h);
+    }
 }
 
 /// Host hook for scroll anchoring: called from the measure pass when an
@@ -7546,6 +7569,40 @@ mod tests {
                 e.undo(&super::Undo, window, cx);
                 assert_eq!(e.content, "今日\n회의가");
                 assert!(e.diagnostics.is_empty());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_hovered_link_range_goes_stale_on_edit(cx: &mut gpui::TestAppContext) {
+        let editor = cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                cx.new(|cx| EditorState::new(window, cx).with_text("e [[x]]"))
+            })
+            .unwrap()
+        });
+        editor
+            .update(cx, |e, window, cx| {
+                e.set_link_hover_style(
+                    super::LinkHoverStyle {
+                        color: Some(gpui::hsla(0., 1., 0.5, 1.)),
+                        underline: None,
+                    },
+                    cx,
+                );
+                // As `on_mouse_move` records it over `[[x]]`.
+                e.hovered_link_range = Some((2..7, e.content_gen));
+                assert_eq!(e.link_hover().map(|(r, _)| r.clone()), Some(2..7));
+                // Typing `é` before it with the pointer at rest shifts the
+                // link to 3..8; 1..5 would now split `é` mid-character.
+                e.selected_range = 0..1;
+                e.replace_text_in_range(None, "é", window, cx);
+                assert_eq!(e.content, "é [[x]]");
+                assert!(e.link_hover().is_none());
+                // Undo is a write too.
+                e.hovered_link_range = Some((3..8, e.content_gen));
+                e.undo(&super::Undo, window, cx);
+                assert!(e.link_hover().is_none());
             })
             .unwrap();
     }
