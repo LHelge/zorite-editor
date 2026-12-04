@@ -42,6 +42,8 @@ crate root; nothing from `zorite-markdown` is re-exported.)
 | [`EditorState::caret_screen_bounds`](#caret_screen_bounds) | method | `fn caret_screen_bounds(&self) -> Option<Bounds<Pixels>>` | The caret's painted Y range, for scroll-into-view |
 | [`EditorState::last_edit_was_keystroke`](#last_edit_was_keystroke) | method | `fn last_edit_was_keystroke(&self) -> bool` | Gate host auto-pairing on this |
 | [`EditorState::set_diagnostics`](#set_diagnostics) | method | `fn set_diagnostics(&mut self, diagnostics: Vec<Diagnostic>, cx: &mut Context<Self>)` | Replace the underlined spans |
+| [`EditorState::set_diagnostic_style`](#set_diagnostic_style) | method | `fn set_diagnostic_style(&mut self, style: DiagnosticStyle, cx: &mut Context<Self>)` | How diagnostics are drawn |
+| [`EditorState::set_link_hover_style`](#set_link_hover_style) | method | `fn set_link_hover_style(&mut self, style: LinkHoverStyle, cx: &mut Context<Self>)` | How the hovered link is drawn |
 | [`EditorState::on_suggest`](#on_suggest) | method | `fn on_suggest(&mut self, provider: impl Fn(&str) -> Vec<String> + 'static)` | Lazy right-click suggestion provider |
 | [`EditorState::set_markdown_style`](#set_markdown_style) | method | `fn set_markdown_style(&mut self, style: SyntaxStyle, cx: &mut Context<Self>)` | Turn on WYSIWYG styling |
 | [`EditorState::set_code_languages`](#set_code_languages) | method | `fn set_code_languages(&mut self, langs: Vec<SharedString>)` | Languages for the code card's picker |
@@ -88,6 +90,8 @@ crate root; nothing from `zorite-markdown` is re-exported.)
 | [`SyntaxStyle`](#struct-syntaxstyle) | struct | 25 public fields | Colors + fonts + icon hooks for WYSIWYG — incl. `block_label: Option<Rc<dyn Fn(&str, &str) -> Option<String>>>` (block-link display resolver) + `block_label_gen: u64` (bumped when labels change, re-keys the line cache) + `block_ref_count: Option<BlockRefCountFn>` (id → referencing-page count; >0 paints a superscript badge over the hidden ` ^id` anchor whose click emits `OpenWikiLink("refs:^id")`) |
 | [`AlertIcons`](#struct-alerticons) | struct | 5 public fields | SVG asset paths for alert title icons |
 | [`Diagnostic`](#struct-diagnostic) | struct | `pub range: Range<usize>` | A flagged (underlined) span |
+| [`DiagnosticStyle`](#struct-diagnosticstyle) | struct | `color`, `underline` (both `Option`) | How diagnostic spans are drawn |
+| [`LinkHoverStyle`](#struct-linkhoverstyle) | struct | `color`, `underline` (both `Option`) | How the hovered link is drawn |
 | [`CellAlign`](#enum-cellalign) | enum | `Left · Center · Right` | A table column's alignment |
 | [`MathAlign`](#enum-mathalign) | enum | `Left · Center (default) · Right` | A `$$` block's horizontal alignment |
 | [`PropertyIconFn`](#type-propertyiconfn) | type | `Rc<dyn Fn(&str) -> Option<SharedString>>` | Property key → icon asset path |
@@ -498,7 +502,8 @@ own auto-pairing gates on this so structural edits don't trip it. See also
 pub fn set_diagnostics(&mut self, diagnostics: Vec<Diagnostic>, cx: &mut Context<Self>)
 ```
 
-Replace the set of flagged spans, each painted with a red wavy underline. The
+Replace the set of flagged spans, each painted with the
+[`DiagnosticStyle`](#struct-diagnosticstyle) (by default a red wavy underline). The
 host computes them (e.g. with [`os-spellcheck`](https://github.com/packetThrower/os-spellcheck)) and
 refreshes on its own schedule — typically per edit; detection is designed to
 be the cheap half.
@@ -507,6 +512,27 @@ be the cheap half.
 valid across edits itself: spans after an edit shift by the size delta, spans
 overlapping the edited text are dropped (stale), so squiggles don't flicker
 off on every keystroke. Out-of-bounds spans are ignored at paint.
+
+#### `set_diagnostic_style`
+
+```rust
+pub fn set_diagnostic_style(&mut self, style: DiagnosticStyle, cx: &mut Context<Self>)
+```
+
+Set how diagnostic spans are drawn. The default is the spell-check look. A
+host that flags something other than misspellings (links to missing pages,
+say) can mute their text instead of squiggling it.
+
+#### `set_link_hover_style`
+
+```rust
+pub fn set_link_hover_style(&mut self, style: LinkHoverStyle, cx: &mut Context<Self>)
+```
+
+Set how the inline link under the pointer is drawn. The default changes
+nothing and costs no redraw on hover. [`HoverLink`](#enum-editorevent)
+fires before the next draw, so a host can set a style per link. It wins over a
+diagnostic on the same text. Property pills are not restyled.
 
 #### `on_suggest`
 
@@ -1144,6 +1170,7 @@ last paint's layout) or off every link (`None`). Emitted only when the hovered
 link changes, so it is cheap to subscribe to.
 
 **Host obligation:** none. Zorite anchors a hover preview card to the box.
+To restyle the hovered link, see [`set_link_hover_style`](#set_link_hover_style).
 
 ### `PickColor { highlight: bool, position: Point<Pixels> }`
 
@@ -1228,6 +1255,37 @@ pub struct Diagnostic {
 A flagged span to underline (red squiggle); `&text[range]` is the offending
 word. Fed in via [`set_diagnostics`](#set_diagnostics); suggestions fetched
 lazily via [`on_suggest`](#on_suggest).
+
+---
+
+## `struct DiagnosticStyle`
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DiagnosticStyle {
+    pub color: Option<Hsla>,                   // None keeps the text's own color
+    pub underline: Option<gpui::UnderlineStyle>, // None keeps the text's own underline
+}
+```
+
+How [`Diagnostic`](#struct-diagnostic) spans are drawn, installed with
+[`set_diagnostic_style`](#set_diagnostic_style). `Default` is the red wavy
+underline over the text's own color.
+
+---
+
+## `struct LinkHoverStyle`
+
+```rust
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LinkHoverStyle {
+    pub color: Option<Hsla>,                   // None keeps the link's own color
+    pub underline: Option<gpui::UnderlineStyle>, // None keeps the link's own underline
+}
+```
+
+How the hovered inline link is drawn, installed with
+[`set_link_hover_style`](#set_link_hover_style). `Default` changes nothing.
 
 ---
 
