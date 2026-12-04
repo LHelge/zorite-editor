@@ -1035,10 +1035,19 @@ fn scan_inline(
             // heading (`[[Note#My Heading]]`) — renders its `#^`/`#` as ` → `
             // (the reader does the same), keeping the anchor text readable:
             // `Note → id`. Raw form comes back on caret like any marker; a PDF
-            // page jump (`file.pdf#p3`) keeps its literal `#`. Any `|alias`
-            // after it keeps the link color.
+            // page jump (`file.pdf#p3`) keeps its literal `#`.
             let inner = &text[i + 2..close];
             let target_end = inner.find('|').unwrap_or(inner.len());
+            // An aliased link (`[[Page|label]]`) shows only its label, like
+            // the reader: the target and the `|` hide as a marker (back on
+            // caret). An empty target or label keeps the raw form.
+            if target_end > 0 && target_end + 1 < inner.len() {
+                marker(out, i + 2..i + 2 + target_end + 1, st.marker);
+                push(out, i + 2 + target_end + 1..close, link);
+                marker(out, close..close + 2, st.marker);
+                i = close + 2;
+                continue;
+            }
             let anchor = match inner[..target_end].find('#') {
                 Some(a) if !inner[..a].to_ascii_lowercase().ends_with(".pdf") => {
                     let alen = if inner[a + 1..target_end].starts_with('^') {
@@ -3100,6 +3109,40 @@ mod tests {
         );
         assert_eq!(disp, "plain text");
         assert_eq!(map, (0..=10).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn hidden_runs_aliased_wiki_link_shows_only_its_label() {
+        let font = gpui::font("Helvetica");
+        let c = hsla(0., 0., 0., 1.);
+        let st = test_style();
+        let display = |line: &str| {
+            hidden_runs(
+                line,
+                &font,
+                c,
+                &[],
+                &DiagnosticStyle::default(),
+                None,
+                None,
+                0,
+                0,
+                false,
+                &st,
+            )
+            .0
+        };
+        assert_eq!(
+            display("go [[2026-12-04|Tomorrow >>]] now"),
+            "go Tomorrow >> now"
+        );
+        // An anchor in the target hides with it: the label is all that shows.
+        assert_eq!(display("[[Note#^id|see this]]"), "see this");
+        // An empty label or target keeps the raw inner text.
+        assert_eq!(display("[[Page|]]"), "Page|");
+        assert_eq!(display("[[|label]]"), "|label");
+        // No alias: unchanged.
+        assert_eq!(display("[[Page]]"), "Page");
     }
 
     #[test]
