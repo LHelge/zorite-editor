@@ -565,12 +565,15 @@ fn scan_styled_body(
 }
 
 /// Heading styling (`#`..`######` + a space) for `text[from..end]`: dim the
-/// marker, bold the rest. The larger heading SIZE is applied per line at
-/// layout time (variable line heights), not here — so the rest of the line
-/// isn't scanned for inline constructs in W2. (W2) Returns whether it matched,
-/// so callers can `return` and skip inline scanning the same as a bare
-/// heading line. Shared by the line-start check and the post-list-marker
-/// check (`- ### Heading` nests like the reading view's AST does).
+/// marker, bold the rest. The rest is scanned for inline constructs like a
+/// paragraph's body (links, wiki-links, code, emphasis, tags, …), each layered
+/// over the heading's bold. A trailing attribute block (`{#id}`, `{.class}`,
+/// as in pulldown-cmark's heading attributes) is left out of that scan, so its
+/// `#id` is not styled as a tag. The larger heading SIZE is applied per line
+/// at layout time (variable line heights), not here. (W2) Returns whether it
+/// matched, so callers can `return` and skip their own inline scanning.
+/// Shared by the line-start check and the post-list-marker check
+/// (`- ### Heading` nests like the reading view's AST does).
 fn apply_heading(
     text: &str,
     from: usize,
@@ -587,17 +590,41 @@ fn apply_heading(
         marker_end += 1;
     }
     marker(out, from..marker_end, st.marker);
-    if marker_end < end {
-        push(
-            out,
-            marker_end..end,
-            Style {
-                bold: true,
-                ..Default::default()
-            },
-        );
+    let bold = Style {
+        bold: true,
+        ..Default::default()
+    };
+    let body_end = marker_end + heading_attributes_start(&text[marker_end..end]);
+    let mut next_id = 1u16;
+    scan_styled_body(
+        text,
+        marker_end,
+        body_end,
+        st,
+        out,
+        bold.clone(),
+        0,
+        &mut next_id,
+    );
+    if body_end < end {
+        push(out, body_end..end, bold);
     }
     true
+}
+
+/// Where a heading body's trailing attribute block starts (`Title {#id .cls}`
+/// → the offset of `{`), or `body.len()` when it has none. Like
+/// pulldown-cmark's heading attributes: the last `{` of the body, closed by a
+/// `}` that only trailing whitespace follows, holding no other brace.
+fn heading_attributes_start(body: &str) -> usize {
+    let trimmed = body.trim_end();
+    if !trimmed.ends_with('}') {
+        return body.len();
+    }
+    match trimmed.rfind('{') {
+        Some(open) if !trimmed[open + 1..trimmed.len() - 1].contains(['{', '}']) => open,
+        _ => body.len(),
+    }
 }
 
 /// Scan one line `text[start..end]`. Markers are ASCII, so byte scanning is
@@ -2892,6 +2919,69 @@ mod tests {
             &st,
         );
         assert_eq!(disp, "Notes");
+    }
+
+    #[test]
+    fn heading_body_is_scanned_for_inline_markup() {
+        let font = gpui::font("Helvetica");
+        let c = hsla(0., 0., 0., 1.);
+        let st = test_style();
+        let display = |line: &str| {
+            hidden_runs(
+                line,
+                &font,
+                c,
+                &[],
+                &DiagnosticStyle::default(),
+                None,
+                None,
+                0,
+                0,
+                false,
+                &st,
+            )
+            .0
+        };
+        // A wiki-link in a heading hides its brackets like in a paragraph.
+        assert_eq!(display("## [[Note]]"), "Note");
+        assert_eq!(
+            display("## See [[Note|the note]] here"),
+            display("See [[Note|the note]] here")
+        );
+        assert_eq!(display("- ### [[Note]]"), "Note");
+        // So do the other inline constructs.
+        assert_eq!(
+            display("# A **bold** `code` [link](https://x.io)"),
+            "A bold code link"
+        );
+
+        // Each inline construct is layered over the heading's bold; the plain
+        // text between them stays bold too.
+        let mut spans = scan("## Hi [[Note]] #tag", &st);
+        spans.sort_by_key(|s| s.range.start);
+        let visible: Vec<_> = spans.iter().filter(|s| !s.style.hide).collect();
+        assert!(
+            visible.iter().all(|s| s.style.bold),
+            "a heading span is not bold"
+        );
+        let tag = visible
+            .iter()
+            .find(|s| s.range == (15..19))
+            .expect("tag span");
+        assert_eq!(tag.style.color, Some(st.tag));
+
+        // A trailing attribute block is not scanned: `#id` is no tag.
+        let spans = scan("# Volvo {#volvo}", &st);
+        assert!(
+            spans
+                .iter()
+                .all(|s| s.style.hide || s.style.color != Some(st.tag)),
+            "`{{#volvo}}` styled as a tag"
+        );
+        assert_eq!(display("# Volvo {#volvo}"), "Volvo {#volvo}");
+        assert_eq!(heading_attributes_start("Volvo {#volvo}  "), 6);
+        assert_eq!(heading_attributes_start("a {b} c"), 7);
+        assert_eq!(heading_attributes_start("no attributes"), 13);
     }
 
     fn test_style() -> SyntaxStyle {
