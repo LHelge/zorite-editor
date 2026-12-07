@@ -1647,7 +1647,7 @@ impl Element for EditorElement {
                     bottom_right: if cb.bottom { r } else { z },
                 };
                 let box_origin = point(origin.x, origin.y - top_pad);
-                let box_size = size(cb.width, *lh + top_pad + bot_pad);
+                let box_size = size(cb.width, advance + top_pad + bot_pad);
                 window.paint_quad(
                     fill(Bounds::new(box_origin, box_size), cb.color).corner_radii(corners),
                 );
