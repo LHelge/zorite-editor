@@ -10,8 +10,8 @@
 use gpui::{
     App, AppContext, Bounds, Context, Entity, Focusable, InteractiveElement, IntoElement,
     KeyBinding, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window, WindowBounds, WindowOptions, actions, div, font, hsla, px, rgb,
-    size,
+    Styled, Subscription, TaskExt, Window, WindowBounds, WindowOptions, actions, div, font, hsla,
+    px, rgb, size,
 };
 use os_spellcheck::SpellChecker;
 use zorite_editor::{Diagnostic, EditorEvent, EditorState, SyntaxStyle};
@@ -197,7 +197,7 @@ fn main() {
                 })
             },
         )
-        .unwrap();
+        .detach_and_log_err(cx);
         cx.activate(true);
     });
 }
