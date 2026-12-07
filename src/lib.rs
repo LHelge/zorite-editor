@@ -7418,12 +7418,7 @@ mod tests {
 
     #[gpui::test]
     fn cached_line_starts_follow_edits_undo_and_set_text(cx: &mut gpui::TestAppContext) {
-        let editor = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| EditorState::new(window, cx).with_text("one\ntwo"))
-            })
-            .unwrap()
-        });
+        let editor = cx.add_window(|window, cx| EditorState::new(window, cx).with_text("one\ntwo"));
         editor
             .update(cx, |e, window, cx| {
                 assert_eq!(&*e.line_starts(), &[0, 4]);
@@ -7443,12 +7438,7 @@ mod tests {
     /// be read against the document — it landed mid-character and crashed.
     #[gpui::test]
     fn ime_composition_caret_is_relative_to_the_composed_text(cx: &mut gpui::TestAppContext) {
-        let editor = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| EditorState::new(window, cx).with_text("abc"))
-            })
-            .unwrap()
-        });
+        let editor = cx.add_window(|window, cx| EditorState::new(window, cx).with_text("abc"));
         editor
             .update(cx, |e, window, cx| {
                 e.selected_range = 3..3;
@@ -7475,12 +7465,7 @@ mod tests {
     /// panicked slicing the run. Undo must drop them (the host re-checks).
     #[gpui::test]
     fn duplicate_copies_the_selection_or_the_line(cx: &mut gpui::TestAppContext) {
-        let editor = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| EditorState::new(window, cx).with_text("one\ntwo"))
-            })
-            .unwrap()
-        });
+        let editor = cx.add_window(|window, cx| EditorState::new(window, cx).with_text("one\ntwo"));
         editor
             .update(cx, |e, window, cx| {
                 // A selection: copied after itself, still selected.
@@ -7504,12 +7489,7 @@ mod tests {
 
     #[gpui::test]
     fn whole_line_duplicate_and_move(cx: &mut gpui::TestAppContext) {
-        let editor = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| EditorState::new(window, cx).with_text("a\nbc\nd"))
-            })
-            .unwrap()
-        });
+        let editor = cx.add_window(|window, cx| EditorState::new(window, cx).with_text("a\nbc\nd"));
         editor
             .update(cx, |e, window, cx| {
                 // Part of "bc" selected: the whole line is copied below, and
@@ -7536,12 +7516,8 @@ mod tests {
 
     #[gpui::test]
     fn duplicate_keeps_a_math_block_whole(cx: &mut gpui::TestAppContext) {
-        let editor = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| EditorState::new(window, cx).with_text("x\n$$\na^2\n$$\ny"))
-            })
-            .unwrap()
-        });
+        let editor =
+            cx.add_window(|window, cx| EditorState::new(window, cx).with_text("x\n$$\na^2\n$$\ny"));
         editor
             .update(cx, |e, window, cx| {
                 // Caret inside the formula: the whole $$ block is copied.
@@ -7554,12 +7530,8 @@ mod tests {
 
     #[gpui::test]
     fn undo_drops_stale_diagnostics(cx: &mut gpui::TestAppContext) {
-        let editor = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| EditorState::new(window, cx).with_text("今日\n회의가"))
-            })
-            .unwrap()
-        });
+        let editor =
+            cx.add_window(|window, cx| EditorState::new(window, cx).with_text("今日\n회의가"));
         editor
             .update(cx, |e, window, cx| {
                 e.set_diagnostics(vec![super::Diagnostic { range: 7..16 }], cx);
@@ -7575,12 +7547,7 @@ mod tests {
 
     #[gpui::test]
     fn a_hovered_link_range_goes_stale_on_edit(cx: &mut gpui::TestAppContext) {
-        let editor = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| EditorState::new(window, cx).with_text("e [[x]]"))
-            })
-            .unwrap()
-        });
+        let editor = cx.add_window(|window, cx| EditorState::new(window, cx).with_text("e [[x]]"));
         editor
             .update(cx, |e, window, cx| {
                 e.set_link_hover_style(
@@ -7611,12 +7578,7 @@ mod tests {
     fn coloring_inside_a_highlight_keeps_tags_nested(cx: &mut gpui::TestAppContext) {
         let mark = "<mark style=\"background:#fff3a0\">";
         let text = format!("a {mark}yellow mark</mark>, b");
-        let editor = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| EditorState::new(window, cx).with_text(&text))
-            })
-            .unwrap()
-        });
+        let editor = cx.add_window(|window, cx| EditorState::new(window, cx).with_text(&text));
         editor
             .update(cx, |e, _window, cx| {
                 // The rendered word ends where the hidden `</mark>` does, so a
@@ -7653,12 +7615,8 @@ mod tests {
 
     #[gpui::test]
     fn windows_word_and_document_keys(cx: &mut gpui::TestAppContext) {
-        let editor = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| EditorState::new(window, cx).with_text("one two\nthree"))
-            })
-            .unwrap()
-        });
+        let editor =
+            cx.add_window(|window, cx| EditorState::new(window, cx).with_text("one two\nthree"));
         editor
             .update(cx, |e, window, cx| {
                 e.selected_range = 7..7;
@@ -7694,12 +7652,7 @@ mod tests {
         text: &str,
         cx: &mut gpui::TestAppContext,
     ) -> gpui::WindowHandle<EditorState> {
-        let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                cx.new(|cx| EditorState::new(window, cx).with_text(text))
-            })
-            .unwrap()
-        });
+        let window = cx.add_window(|window, cx| EditorState::new(window, cx).with_text(text));
         paint(window, cx);
         window
     }
