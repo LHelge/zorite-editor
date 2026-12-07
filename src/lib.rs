@@ -2070,7 +2070,7 @@ impl EditorState {
         let (row, col) = self.row_col(offset);
         let lh = self.line_h(row);
         let line = self.wrapped.get(row)?;
-        let p = line_pos(line, self.bidi_map(row), self.display_col(row, col), lh)?;
+        let p = caret_pos(line, self.bidi_map(row), self.display_col(row, col), lh)?;
         let top = bounds.top() + self.line_tops.get(row).copied().unwrap_or(px(0.)) + p.y;
         let x = bounds.left() + p.x + self.row_origin_x(row);
         Some(Bounds::from_corners(point(x, top), point(x, top + lh)))
@@ -4799,8 +4799,8 @@ impl EditorState {
         let lh = self.line_h(row);
         let p = self
             .wrapped
-            .get(row)?
-            .position_for_index(self.display_col(row, col), lh)?;
+            .get(row)
+            .and_then(|l| caret_pos(l, self.bidi_map(row), self.display_col(row, col), lh))?;
         let top = bounds.top() + self.line_tops.get(row).copied().unwrap_or(px(0.)) + p.y;
         Some(Bounds::from_corners(
             point(bounds.left(), top),
@@ -4912,7 +4912,7 @@ impl EditorState {
         let Some(cur) = self
             .wrapped
             .get(row)
-            .and_then(|l| line_pos(l, self.bidi_map(row), self.display_col(row, col), cur_lh))
+            .and_then(|l| caret_pos(l, self.bidi_map(row), self.display_col(row, col), cur_lh))
         else {
             return self.vertical_offset(dir);
         };
@@ -5007,9 +5007,16 @@ impl EditorState {
                 }
             }
         }
+        // Going down, `target_y` is the exact top of the row it names, and a
+        // float step can read that as the row above — pick from its middle.
+        let pick = if dir >= 0 {
+            self.line_h(trow) / 2.
+        } else {
+            px(0.)
+        };
         let rel = point(
             (goal - self.rtl_shift(trow)).max(px(0.)),
-            (target_y - self.line_tops[trow]).max(px(0.)),
+            (target_y - self.line_tops[trow]).max(px(0.)) + pick,
         );
         let col = line_index_at(
             &self.wrapped[trow],
@@ -7031,6 +7038,33 @@ fn line_pos(
     }
 }
 
+/// Where the caret at `dcol` draws. Like [`line_pos`], except at a soft-wrap
+/// point: gpui reports that index at the END of the row above, but the caret
+/// belongs at the START of the row below — the column the text after it
+/// starts in, the row Home-then-↓ lands on, and what `RtlRow::row_of` already
+/// picks. Without this, ↓ from column 0 lands on the wrap point, reads its
+/// row as the one above, and steps back onto the same point forever (#215).
+/// Ranges (selections) keep [`line_pos`]: their END wants the row above.
+fn caret_pos(
+    line: &WrappedLine,
+    rtl: Option<&RtlRow>,
+    dcol: usize,
+    lh: Pixels,
+) -> Option<Point<Pixels>> {
+    let p = line_pos(line, rtl, dcol, lh)?;
+    if rtl.is_none()
+        && dcol > 0
+        && dcol < line.len()
+        && line
+            .closest_index_for_position(point(px(0.), p.y + lh * 1.5), lh)
+            .unwrap_or_else(|i| i)
+            == dcol
+    {
+        return Some(point(px(0.), p.y + lh));
+    }
+    Some(p)
+}
+
 /// The display column a click at row-local `p` names — the inverse of
 /// [`line_pos`], through the bidi map when the row has one (gpui's
 /// `closest_index_for_x` fails on RTL the same way `x_for_index` does).
@@ -7826,6 +7860,58 @@ mod tests {
                 assert_eq!(e.selected_range, 0..0);
             })
             .unwrap();
+    }
+
+    /// #215: Down from column 0 walks a soft-wrapped line row by row and on
+    /// past it, instead of sticking on the first wrap point.
+    #[gpui::test]
+    fn arrow_down_from_column_zero_crosses_a_wrapped_line(cx: &mut gpui::TestAppContext) {
+        let line = "Code snippet with long line. ".repeat(200);
+        down_crosses_wrapped_line(&format!("head\n{line}\ntail"), 1, false, cx);
+        // WYSIWYG, inside a code block: the report's case.
+        down_crosses_wrapped_line(&format!("head\n```bash\n{line}\n```\n\ntail"), 2, true, cx);
+    }
+
+    /// Presses Down from the document start, repainting between presses as
+    /// the app does, until the caret reaches the last line's start.
+    fn down_crosses_wrapped_line(
+        text: &str,
+        long_row: usize,
+        wysiwyg: bool,
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = painted_editor(text, cx);
+        if wysiwyg {
+            window
+                .update(cx, |e, _, cx| {
+                    e.set_markdown_style(crate::markdown_syntax::tests::test_style(), cx)
+                })
+                .unwrap();
+            paint(window, cx);
+        }
+        let rows = window
+            .update(cx, |e, _, _| {
+                e.wrapped[long_row].wrap_boundaries().len() + 1
+            })
+            .unwrap();
+        assert!(rows > 2, "the long line must wrap");
+        let tail = text.rfind("tail").unwrap();
+        let mut last = 0;
+        for _ in 0..rows + 6 {
+            let now = window
+                .update(cx, |e, window, cx| {
+                    e.down(&super::Down, window, cx);
+                    e.cursor_offset()
+                })
+                .unwrap();
+            paint(window, cx);
+            if now == tail {
+                return;
+            }
+            assert!(now > last, "Down made no progress at {now}");
+            last = now;
+        }
+        panic!("Down never reached the last line");
     }
 
     #[test]

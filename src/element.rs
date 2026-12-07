@@ -1405,7 +1405,7 @@ impl Element for EditorElement {
             } else {
                 let p = wrapped
                     .get(row)
-                    .and_then(|l| line_pos(l, bidi(row), disp_col(row, col), lh))
+                    .and_then(|l| super::caret_pos(l, bidi(row), disp_col(row, col), lh))
                     .unwrap_or_default();
                 let inset = row_x(row);
                 // A row can be taller than its text — grown to fit an inline
