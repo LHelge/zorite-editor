@@ -5009,14 +5009,15 @@ impl EditorState {
         }
         // Going down, `target_y` is the exact top of the row it names, and a
         // float step can read that as the row above — pick from its middle.
-        let pick = if dir >= 0 {
-            self.line_h(trow) / 2.
-        } else {
-            px(0.)
-        };
+        // Going up, `target_y` can sit in a gap below the line (a code box's
+        // bottom pad), past its last row, where gpui answers index 0 — clamp
+        // to the middle of the last row.
+        let lh = self.line_h(trow);
+        let pick = if dir >= 0 { lh / 2. } else { px(0.) };
         let rel = point(
             (goal - self.rtl_shift(trow)).max(px(0.)),
-            (target_y - self.line_tops[trow]).max(px(0.)) + pick,
+            ((target_y - self.line_tops[trow]).max(px(0.)) + pick)
+                .min(lh * (self.row_span(trow).max(1) as f32 - 0.5)),
         );
         let col = line_index_at(
             &self.wrapped[trow],
@@ -7906,12 +7907,46 @@ mod tests {
                 .unwrap();
             paint(window, cx);
             if now == tail {
-                return;
+                break;
             }
             assert!(now > last, "Down made no progress at {now}");
             last = now;
         }
-        panic!("Down never reached the last line");
+        assert_eq!(
+            last_offset(window, cx),
+            tail,
+            "Down never reached the last line"
+        );
+        // And back up: every wrapped row of the long line is a stop.
+        let (start, end) = window
+            .update(cx, |e, _, _| {
+                (e.line_starts()[long_row], e.line_end(long_row))
+            })
+            .unwrap();
+        let mut last = tail;
+        let mut stops = 0;
+        while last > start {
+            let now = window
+                .update(cx, |e, window, cx| {
+                    e.up(&super::Up, window, cx);
+                    e.cursor_offset()
+                })
+                .unwrap();
+            paint(window, cx);
+            assert!(now < last, "Up made no progress at {now}");
+            if (start..=end).contains(&now) {
+                stops += 1;
+            }
+            last = now;
+        }
+        assert_eq!(stops, rows, "Up skipped rows of the wrapped line");
+    }
+
+    fn last_offset(
+        window: gpui::WindowHandle<EditorState>,
+        cx: &mut gpui::TestAppContext,
+    ) -> usize {
+        window.update(cx, |e, _, _| e.cursor_offset()).unwrap()
     }
 
     #[test]
